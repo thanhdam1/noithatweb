@@ -1,0 +1,31 @@
+# Node / React Vite Frontend
+node_modules/
+dist/
+dist-ssr/
+build/
+out/
+.env.local
+.env.*.local
+*.local
+
+# .NET Core Backend
+bin/
+obj/
+TestResults/
+*.pdb
+*.dll
+*.user
+*.userosscache
+*.sln.docstates
+*.sqlite
+*.db
+
+# IDEs
+.vs/
+.vscode/
+.idea/
+*.suo
+
+# OS
+.DS_Store
+Thumbs.db

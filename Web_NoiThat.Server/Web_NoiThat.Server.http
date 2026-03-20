@@ -1,0 +1,6 @@
+@Web_NoiThat.Server_HostAddress = http://localhost:5063
+
+GET {{Web_NoiThat.Server_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###
