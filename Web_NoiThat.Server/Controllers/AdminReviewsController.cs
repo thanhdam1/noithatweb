@@ -14,13 +14,18 @@ public class AdminReviewsController : ControllerBase
     public AdminReviewsController(AppDbContext db) => _db = db;
 
     [HttpGet]
-    public async Task<ActionResult> GetReviews([FromQuery] int page = 1, [FromQuery] int pageSize = 15)
+    public async Task<ActionResult> GetReviews([FromQuery] int page = 1, [FromQuery] int pageSize = 15, [FromQuery] bool? approved = null)
     {
         var query = _db.Reviews
             .Include(r => r.User)
             .Include(r => r.Product)
             .Include(r => r.Images)
-            .OrderByDescending(r => r.CreatedAt);
+            .AsQueryable();
+
+        if (approved.HasValue)
+            query = query.Where(r => r.IsApproved == approved.Value);
+
+        query = query.OrderByDescending(r => r.CreatedAt);
 
         var total = await query.CountAsync();
         var items = await query.Skip((page - 1) * pageSize).Take(pageSize)
@@ -42,15 +47,26 @@ public class AdminReviewsController : ControllerBase
 
     public class ReplyRequest { public string Reply { get; set; } = string.Empty; }
 
-    [HttpPut("{id}/toggle-status")]
-    public async Task<ActionResult> ToggleStatus(int id)
+    [HttpPut("{id}/approve")]
+    public async Task<ActionResult> Approve(int id)
     {
         var r = await _db.Reviews.FindAsync(id);
         if (r == null) return NotFound();
         
-        r.IsApproved = !r.IsApproved;
+        r.IsApproved = true;
         await _db.SaveChangesAsync();
-        return Ok(new { message = "Đã cập nhật trạng thái", isApproved = r.IsApproved });
+        return Ok(new { message = "Đã duyệt đánh giá", isApproved = r.IsApproved });
+    }
+
+    [HttpPut("{id}/hide")]
+    public async Task<ActionResult> Hide(int id)
+    {
+        var r = await _db.Reviews.FindAsync(id);
+        if (r == null) return NotFound();
+        
+        r.IsApproved = false;
+        await _db.SaveChangesAsync();
+        return Ok(new { message = "Đã ẩn đánh giá", isApproved = r.IsApproved });
     }
 
     [HttpPut("{id}/reply")]
@@ -62,5 +78,16 @@ public class AdminReviewsController : ControllerBase
         r.AdminReply = req.Reply;
         await _db.SaveChangesAsync();
         return Ok(new { message = "Đã phản hồi", adminReply = r.AdminReply });
+    }
+
+    [HttpDelete("{id}")]
+    public async Task<ActionResult> Delete(int id)
+    {
+        var r = await _db.Reviews.FindAsync(id);
+        if (r == null) return NotFound();
+
+        _db.Reviews.Remove(r);
+        await _db.SaveChangesAsync();
+        return Ok(new { message = "Đã xóa đánh giá vĩnh viễn" });
     }
 }

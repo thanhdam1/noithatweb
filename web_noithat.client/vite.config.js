@@ -1,4 +1,4 @@
-﻿import { defineConfig } from 'vite'
+import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import basicSsl from '@vitejs/plugin-basic-ssl'
@@ -47,6 +47,11 @@ export default defineConfig({
                 secure: false, // Bỏ qua self-signed cert khi dev
             },
             '/uploads': {
+                target: 'https://localhost:7123',
+                changeOrigin: true,
+                secure: false,
+            },
+            '/images': {
                 target: 'https://localhost:7123',
                 changeOrigin: true,
                 secure: false,

@@ -311,22 +311,12 @@ public class OrdersController : ControllerBase
             return BadRequest(new { message = "Chỉ có thể hủy đơn hàng ở trạng thái chờ xử lý." });
         }
 
-        // Cập nhật trạng thái
         order.Status = Models.OrderStatus.Cancelled;
 
-        // Trả lại kho Redis
         var itemsToRestore = order.Items.Select(i => (i.ProductId, i.Quantity)).ToList();
-        try
-        {
-            await _inventory.RestoreStockAsync(itemsToRestore);
-            _logger.LogInformation("[Redis] Hoàn trả kho thành công cho đơn {OrderCode}", order.OrderCode);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "[Redis] Lỗi hoàn trả kho khi hủy đơn {OrderCode}", order.OrderCode);
-        }
+        try { await _inventory.RestoreStockAsync(itemsToRestore); }
+        catch (Exception ex) { _logger.LogError(ex, "[Redis] Lỗi hoàn trả kho khi hủy đơn {OrderCode}", order.OrderCode); }
 
-        // Trả lại kho SQL
         foreach (var item in order.Items)
         {
             await _db.Products
@@ -337,8 +327,125 @@ public class OrdersController : ControllerBase
         }
 
         await _db.SaveChangesAsync();
-
         return Ok(new { message = "Hủy đơn hàng thành công." });
+    }
+
+    [HttpGet("code/{orderCode}/status")]
+    [AllowAnonymous]
+    public async Task<ActionResult> GetOrderStatusByCode(string orderCode)
+    {
+        var order = await _db.Orders
+            .Include(o => o.Items)
+            .FirstOrDefaultAsync(o => o.OrderCode == orderCode);
+        if (order == null) return NotFound();
+
+        // Nếu đã paid rồi thì trả về luôn
+        if (order.IsPaid) return Ok(new { isPaid = true });
+
+        // Chủ động gọi SePay API kiểm tra giao dịch gần đây
+        try
+        {
+            using var httpClient = new HttpClient();
+            httpClient.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _sepayOptions.ApiToken);
+
+            var sePayUrl = $"https://my.sepay.vn/userapi/transactions/list?account_number={_sepayOptions.AccountNo}&limit=20";
+            var response = await httpClient.GetAsync(sePayUrl);
+
+            if (response.IsSuccessStatusCode)
+            {
+                var json = await response.Content.ReadAsStringAsync();
+                var doc = System.Text.Json.JsonDocument.Parse(json);
+
+                if (doc.RootElement.TryGetProperty("transactions", out var transactions))
+                {
+                    var txCount = 0;
+                    foreach (var tx in transactions.EnumerateArray())
+                    {
+                        txCount++;
+                        var content = tx.GetProperty("transaction_content").GetString() ?? "";
+                        var amountStr = tx.GetProperty("amount_in").ToString();
+                        decimal.TryParse(amountStr, out var amountIn);
+
+                        _logger.LogInformation("[SePay Poll] TX#{Num}: content=\"{Content}\", amount_in={Amount}, looking for \"{OrderCode}\" >= {Need}",
+                            txCount, content, amountIn, orderCode, order.FinalAmount);
+
+                        // Kiểm tra nội dung chuyển khoản chứa mã đơn hàng & số tiền đủ
+                        // Ngân hàng thường bỏ dấu "-" → so sánh cả 2 dạng
+                        var orderCodeNoHyphen = orderCode.Replace("-", "");
+                        if ((content.Contains(orderCode, StringComparison.OrdinalIgnoreCase)
+                            || content.Contains(orderCodeNoHyphen, StringComparison.OrdinalIgnoreCase))
+                            && amountIn >= order.FinalAmount)
+                        {
+                            // Cập nhật đơn hàng thành đã thanh toán
+                            order.IsPaid = true;
+                            order.PaidAt = DateTime.UtcNow;
+                            order.VnpayTransactionId = tx.TryGetProperty("reference_number", out var refProp) ? refProp.GetString() : null;
+                            order.Status = Models.OrderStatus.Processing;
+                            await _db.SaveChangesAsync();
+
+                            _logger.LogInformation("[SePay Poll] ✅ Order {OrderCode} PAID! Amount={Amount}", orderCode, amountIn);
+
+                            // Gửi email hóa đơn (fire-and-forget)
+                            var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == order.UserId);
+                            if (!string.IsNullOrEmpty(user?.Email))
+                            {
+                                var emailBody = BuildInvoiceEmailBody(order);
+                                _ = _email.SendEmailAsync(user.Email, $"Hóa Đơn Điện Tử - Đơn hàng {order.OrderCode}", emailBody);
+                            }
+
+                            return Ok(new { isPaid = true });
+                        }
+                    }
+                    _logger.LogInformation("[SePay Poll] Checked {Count} transactions, no match for {OrderCode}", txCount, orderCode);
+                }
+                else
+                {
+                    _logger.LogWarning("[SePay Poll] No 'transactions' field in response");
+                }
+            }
+            else
+            {
+                _logger.LogWarning("[SePay Poll] API returned {StatusCode}", response.StatusCode);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "[SePay Poll] Error checking SePay API for {OrderCode}", orderCode);
+        }
+
+        return Ok(new { isPaid = false });
+    }
+
+    [HttpDelete("code/{orderCode}/drop")]
+    [AllowAnonymous]
+    public async Task<ActionResult> DropUnpaidOrder(string orderCode)
+    {
+        var order = await _db.Orders
+            .Include(o => o.Items)
+            .FirstOrDefaultAsync(o => o.OrderCode == orderCode);
+
+        if (order == null) return NotFound();
+        if (order.IsPaid || order.Status != Models.OrderStatus.Pending)
+            return BadRequest(new { message = "Không thể hủy đơn hàng đã thanh toán hoặc đang xử lý." });
+
+        // Hoàn trả kho Redis & SQL Server
+        var itemsToRestore = order.Items.Select(i => (i.ProductId, i.Quantity)).ToList();
+        try { await _inventory.RestoreStockAsync(itemsToRestore); }
+        catch { }
+
+        foreach (var item in order.Items)
+        {
+            await _db.Products
+                .Where(p => p.Id == item.ProductId)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(p => p.Stock, p => p.Stock + item.Quantity)
+                    .SetProperty(p => p.SoldCount, p => p.SoldCount - item.Quantity));
+        }
+
+        _db.Orders.Remove(order);
+        await _db.SaveChangesAsync();
+        return Ok(new { message = "Đã hủy đơn hàng." });
     }
 
 

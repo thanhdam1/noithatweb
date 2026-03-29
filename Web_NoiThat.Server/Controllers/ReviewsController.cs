@@ -62,7 +62,8 @@ public class ReviewsController : ControllerBase
         // Xử lý upload ảnh
         if (req.Images != null && req.Images.Count > 0)
         {
-            var uploadsFolder = Path.Combine(_env.WebRootPath, "images", "reviews");
+            var webRoot = _env.WebRootPath ?? Path.Combine(_env.ContentRootPath, "wwwroot");
+            var uploadsFolder = Path.Combine(webRoot, "images", "reviews");
             Directory.CreateDirectory(uploadsFolder);
 
             foreach (var file in req.Images)

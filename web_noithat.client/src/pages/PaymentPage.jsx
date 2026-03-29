@@ -1,12 +1,50 @@
+import { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { formatVnd } from '../utils/format';
+import toast from 'react-hot-toast';
+import SuccessModal from '../components/common/SuccessModal';
+import apiClient from '../api/client';
 
 export default function PaymentPage() {
     const [searchParams] = useSearchParams();
     const navigate = useNavigate();
+    const [showSuccessModal, setShowSuccessModal] = useState(false);
+    const [isCanceling, setIsCanceling] = useState(false);
 
     const orderId = searchParams.get('orderId');
     const amount = searchParams.get('amount') || 0;
+
+    useEffect(() => {
+        if (!orderId) return;
+
+        const interval = setInterval(async () => {
+            try {
+                const res = await apiClient.get(`/orders/code/${orderId}/status`);
+                if (res.data.isPaid) {
+                    clearInterval(interval);
+                    setShowSuccessModal(true);
+                }
+            } catch (err) {
+                // Ignore API errors while polling
+            }
+        }, 3000); // Check every 3 seconds
+
+        return () => clearInterval(interval);
+    }, [orderId]);
+
+    async function handleCancel() {
+        if (!window.confirm('Bạn có chắc chắn muốn hủy đơn hàng này không? Đơn hàng sẽ bị hủy hoàn toàn.')) return;
+        setIsCanceling(true);
+        try {
+            await apiClient.delete(`/orders/code/${orderId}/drop`);
+            toast.success('Đã hủy đơn hàng');
+            navigate('/');
+        } catch (err) {
+            toast.error(err.response?.data?.message || 'Có lỗi xảy ra khi hủy đơn');
+        } finally {
+            setIsCanceling(false);
+        }
+    }
 
     const bankId = 'MB';
     const accountNo = '0352052436';
@@ -48,12 +86,26 @@ export default function PaymentPage() {
                     </div>
                 </div>
 
-                <p className="text-sm text-gray-500 mb-6 italic px-2">Đơn hàng của bạn sẽ tự động được hệ thống xác nhận ngay lập tức sau khi chuyển khoản thành công. Bạn cũng có thể chủ động bấm nút dưới để xem trạng thái.</p>
+                <p className="text-sm text-gray-500 mb-6 italic px-2">Đơn hàng của bạn sẽ tự động được hệ thống xác nhận ngay lập tức sau khi chuyển khoản thành công. Vui lòng giữ nguyên trang này.</p>
 
-                <button onClick={() => navigate('/don-hang-cua-toi')} className="btn-primary w-full py-4 text-base font-bold shadow-md hover:shadow-lg transition-all">
-                    Tôi đã thanh toán
+                <button 
+                    onClick={handleCancel} 
+                    disabled={isCanceling}
+                    className="btn-outline w-full py-4 text-base font-bold text-red-600 border-red-200 hover:bg-red-50 hover:border-red-300 transition-all"
+                >
+                    {isCanceling ? 'Đang hủy...' : 'Hủy đơn hàng'}
                 </button>
             </div>
+            
+            <SuccessModal 
+                isOpen={showSuccessModal} 
+                onClose={() => {
+                    setShowSuccessModal(false);
+                    navigate('/don-hang-cua-toi');
+                }}
+                title="Thanh toán thành công!"
+                message="Chúng tôi đã nhận được thanh toán của bạn. Đơn hàng đang được xử lý và sẽ sớm được giao."
+            />
         </div>
     );
 }
